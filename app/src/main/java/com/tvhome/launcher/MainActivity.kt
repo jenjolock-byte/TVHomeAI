@@ -86,14 +86,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = Background) {
-                    CleanTVHomeScreen(
+                    TVHomeScreen(
                         onOpenApp = { packageName ->
                             val intent = packageManager.getLaunchIntentForPackage(packageName)
                             if (intent != null) startActivity(intent)
                             else Toast.makeText(this, "Unable to open app", Toast.LENGTH_SHORT).show()
                         },
                         onOpenSettings = { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) },
-                        onOpenWifi = { startActivity(Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)) },
+                        onOpenWifi = { WifiTools.show(this) },
                         onAppInfo = { packageName ->
                             startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                         },
@@ -129,7 +129,33 @@ private fun TVHomeScreen(
     loadApps: () -> List<LaunchApp>
 ) {
     val apps = remember { mutableStateListOf<LaunchApp>() }
-    val favorites = remember { mutableStateListOf<String>() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("tvhome_options", 0) }
+    val favorites = remember { mutableStateListOf<String>().apply { addAll(prefs.getStringSet("favorites", emptySet()) ?: emptySet()) } }
+    val hidden = remember { mutableStateListOf<String>().apply { addAll(prefs.getStringSet("hidden", emptySet()) ?: emptySet()) } }
+    val showNames = remember { mutableStateOf(prefs.getBoolean("names", true)) }
+    val showOptions = remember { mutableStateOf(false) }
+    val iconScale = remember { mutableStateOf(prefs.getFloat("iconScale", 1f)) }
+    val fontScale = remember { mutableStateOf(prefs.getFloat("fontScale", 1f)) }
+    val wallpaper = remember { mutableStateOf(prefs.getString("wallpaper", null)) }
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { try { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); wallpaper.value = uri.toString(); prefs.edit().putString("wallpaper", uri.toString()).apply() } catch (_: Exception) {} }
+    }
+    if (showOptions.value) {
+        AlertDialog(onDismissRequest = { showOptions.value = false }, containerColor = Panel, titleContentColor = MainText, title = { Text("Settings") }, text = {
+            LazyColumn(modifier = Modifier.heightIn(max = 380.dp)) {
+                item { MenuRow("Wi-Fi", "Network connection", onOpenWifi) }
+                item { MenuRow("Speedtest", "Internet speed") { SpeedTools.show(context) } }
+                item { MenuRow("Wallpaper", "Choose image") { picker.launch(arrayOf("image/*")) } }
+                item { MenuRow("Reset wallpaper", "Original image") { wallpaper.value = null; prefs.edit().remove("wallpaper").apply() } }
+                item { MenuRow("App names", if(showNames.value) "Visible" else "Hidden") { showNames.value = !showNames.value; prefs.edit().putBoolean("names",showNames.value).apply() } }
+                item { MenuRow("Icon size", "${(iconScale.value*100).toInt()}%") { iconScale.value = if(iconScale.value >= 1.2f) 0.8f else iconScale.value + 0.1f; prefs.edit().putFloat("iconScale",iconScale.value).apply() } }
+                item { MenuRow("Font size", "${(fontScale.value*100).toInt()}%") { fontScale.value = if(fontScale.value >= 1.2f) 0.8f else fontScale.value + 0.1f; prefs.edit().putFloat("fontScale",fontScale.value).apply() } }
+                item { MenuRow("System settings", "Android settings", onOpenSettings) }
+                items(apps, key = { it.packageName }) { app -> MenuRow(app.label, if(hidden.contains(app.packageName)) "Hidden" else "Visible") { if(hidden.contains(app.packageName)) hidden.remove(app.packageName) else hidden.add(app.packageName); prefs.edit().putStringSet("hidden",hidden.toSet()).apply() } }
+            }
+        }, confirmButton = { TextButton(onClick = { showOptions.value = false }) { Text("Close", color = Accent) } })
+    }
     val selectedApp = remember { mutableStateOf<LaunchApp?>(null) }
     val showAllApps = remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -220,7 +246,7 @@ private fun TVHomeScreen(
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     FocusAction("Wi-Fi", onOpenWifi, compact, iconType = "wifi")
-                    FocusAction("Settings", onOpenSettings, compact)
+                    FocusAction("Settings", { showOptions.value = true }, compact)
                     FocusAction("Apps", { showAllApps.value = true }, compact, iconType = "apps")
                 }
             }
@@ -232,7 +258,7 @@ private fun TVHomeScreen(
                     .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(if (compact) 22.dp else 26.dp))
             ) {
                 AsyncImage(
-                    model = "https://images.unsplash.com/photo-1519681393784-d120267933ba?w=1920&q=90",
+                    model = wallpaper.value ?: "https://images.unsplash.com/photo-1519681393784-d120267933ba?w=1920&q=90",
                     contentDescription = "Featured cinematic landscape",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -300,10 +326,11 @@ private fun TVHomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(apps, key = { it.packageName }) { app ->
+                        items(apps.filterNot { hidden.contains(it.packageName) }, key = { it.packageName }) { app ->
                             AppCard(
                                 app = app,
                                 compact = compact,
+                                showName = showNames.value, iconScale = iconScale.value, fontScale = fontScale.value,
                                 selected = selectedApp.value?.packageName == app.packageName,
                                 onFocus = { selectedApp.value = app },
                                 onClick = { onOpenApp(app.packageName) },
@@ -311,6 +338,7 @@ private fun TVHomeScreen(
                                 onToggleFavorite = {
                                     if (favorites.contains(app.packageName)) favorites.remove(app.packageName)
                                     else favorites.add(app.packageName)
+                                    prefs.edit().putStringSet("favorites", favorites.toSet()).apply()
                                 },
                                 onMove = { direction ->
                                     val from = apps.indexOfFirst { it.packageName == app.packageName }
@@ -355,6 +383,9 @@ private fun AppIcon(app: LaunchApp, size: androidx.compose.ui.unit.Dp) {
 private fun AppCard(
     app: LaunchApp,
     compact: Boolean,
+    showName: Boolean,
+    iconScale: Float,
+    fontScale: Float,
     selected: Boolean,
     onFocus: () -> Unit,
     onClick: () -> Unit,
@@ -436,13 +467,13 @@ private fun AppCard(
                 .background(Color.White.copy(alpha = 0.96f)),
             contentAlignment = Alignment.Center
         ) {
-            AppIcon(app, if (compact) 43.dp else 55.dp)
+            AppIcon(app, ((if (compact) 43 else 55)*iconScale).dp)
         }
         Spacer(Modifier.height(if (compact) 9.dp else 12.dp))
-        Text(
+        if (showName) Text(
             app.label,
             color = MainText,
-            fontSize = if (compact) 10.sp else 13.sp,
+            fontSize = ((if (compact) 10 else 13)*fontScale).sp,
             fontWeight = if (focused.value || selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
